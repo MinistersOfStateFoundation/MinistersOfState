@@ -12,7 +12,12 @@ use mos_ai::{
 };
 use mos_core::{CareerAct, Locale, ProvenanceRing};
 use mos_data::{ScenarioModV1, samyukta_personas};
-use mos_sim::{BillRoute, CampaignState, DdfPillar, FcWeightAxis, PlayerAction, SaveArchive};
+use mos_sim::{
+    AppPreferences, BillRoute, CURRENT_APP_VERSION, CampaignState, DdfPillar, FcWeightAxis,
+    FirstRunStep, PlayerAction, PqcBackupKeyring, PqcSaveBackupBundle, SaveArchive,
+    SaveBackupDestination, SettingsModal, StartupGateState, default_preferences_path,
+};
+use std::path::PathBuf;
 
 /// Embedded sample community scenario (`docs/contracts/sample-scenario-mod-v1.json`) for live demo testing.
 pub const SAMPLE_SCENARIO_MOD_JSON: &str =
@@ -35,10 +40,12 @@ pub enum ActiveScreen {
     CivicCodex,
     /// `G08` 6-Pillar DDF Party Organization & Merit Scorecard Board.
     PartyDdfBoard,
+    /// `G09` Settings, CNSA 2.0 (`mos-pqc`) Save Backup Custody, What's New & Charter Re-Entry.
+    Settings,
 }
 
 impl ActiveScreen {
-    pub const NAV_TABS: [ActiveScreen; 7] = [
+    pub const NAV_TABS: [ActiveScreen; 8] = [
         Self::TitleHub,
         Self::GazetteDesk,
         Self::FederalMap,
@@ -46,6 +53,7 @@ impl ActiveScreen {
         Self::AiCabinetHearing,
         Self::CivicCodex,
         Self::PartyDdfBoard,
+        Self::Settings,
     ];
 
     pub fn nav_label_key(self) -> &'static str {
@@ -57,6 +65,7 @@ impl ActiveScreen {
             Self::AiCabinetHearing => "nav_hearing",
             Self::CivicCodex => "nav_codex",
             Self::PartyDdfBoard => "nav_ddf",
+            Self::Settings => "nav_settings",
         }
     }
 
@@ -107,6 +116,20 @@ pub enum UiAction {
     SelectCivicConcept(String),
     EmitRashtreeyaDeepLink { open_externally: bool },
     VerifySaveRoundtrip,
+    // Wave 33 — Zero-Flash Startup Gate, Terms/Charter, WhatsApp-Style mos-pqc Backup & Settings Re-Entry
+    ToggleTermsCharterExpanded,
+    AdvanceFirstRunToBackupChoice,
+    BackToFirstRunWelcome,
+    SelectBackupDestination(SaveBackupDestination),
+    SetCustomBackupFolder(String),
+    CompleteFirstRunOnboarding,
+    DismissWhatsNew,
+    ReopenWhatsNew,
+    ReopenTermsCharter,
+    ReopenBackupChoice,
+    ReopenWelcomeGuide,
+    CloseSettingsModal,
+    RunPqcBackupNow,
 }
 
 /// Prepared grounded ministerial hearing stances evaluated by the bounded `d1-omni-2b` rubric.
@@ -145,12 +168,21 @@ pub const HEARING_CLAUSE_CHIPS: [(&str, &str); 4] = [
     ),
 ];
 
-/// Primary Bevy `Resource` owning the simulation, offline AI orchestrator, and Civic Codex bridge.
+/// Primary Bevy `Resource` owning the simulation, offline AI orchestrator, Civic Codex bridge,
+/// zero-flash Wave 33 startup gate (`FirstRun` -> `UpdateWhatsNew` -> `Ready`), and CNSA 2.0 `mos-pqc` backup keyring.
 #[derive(Resource)]
 pub struct GameSession {
     pub campaign: CampaignState,
     pub ai: MosAiOrchestrator,
     pub civic_bridge: RashtreeyaCivicBridge,
+    pub startup_gate: StartupGateState,
+    pub first_run_step: FirstRunStep,
+    pub terms_charter_expanded: bool,
+    pub active_modal: Option<SettingsModal>,
+    pub preferences: AppPreferences,
+    pub preferences_path: Option<PathBuf>,
+    pub pqc_keyring: PqcBackupKeyring,
+    pub last_pqc_bundle: Option<PqcSaveBackupBundle>,
     pub screen: ActiveScreen,
     pub selected_state_id: String,
     pub selected_bill_route: BillRoute,
@@ -168,8 +200,13 @@ pub struct GameSession {
 }
 
 impl GameSession {
-    pub fn new() -> Self {
-        let campaign = CampaignState::new(402_819, CareerAct::Act2MinisterOfStateAttached);
+    /// Synchronously resolves persisted `AppPreferences` and the zero-flash 3-state startup gate
+    /// BEFORE Frame 0 is rendered so First-Run and What's New never flash gameplay underneath.
+    pub fn from_preferences(preferences: AppPreferences, preferences_path: Option<PathBuf>) -> Self {
+        let mut campaign = CampaignState::new(402_819, CareerAct::Act2MinisterOfStateAttached);
+        campaign.locale = preferences.locale;
+        campaign.theme = preferences.theme;
+
         let mut ai = MosAiOrchestrator::new_offline()
             .expect("offline PersonaMemoryBank & MosAiOrchestrator initialization");
         let _ = ai.sync_from_campaign(&campaign);
@@ -180,11 +217,36 @@ impl GameSession {
             .map(|c| c.slug.clone())
             .unwrap_or_else(|| "finance-commission-horizontal-devolution".into());
 
+        let startup_gate = preferences.resolve_startup_gate(CURRENT_APP_VERSION);
+        let pqc_keyring = PqcBackupKeyring::generate()
+            .expect("CNSA 2.0 mos-pqc backup keyring initialization");
+        let audio_enabled = preferences.audio_enabled;
+        let high_contrast = preferences.high_contrast;
+        let status_banner = match startup_gate {
+            StartupGateState::FirstRun => {
+                "Welcome to Ministers of State — review the overview and choose your CNSA 2.0 save backup.".into()
+            }
+            StartupGateState::UpdateWhatsNew => {
+                format!("Updated to Ministers of State v{CURRENT_APP_VERSION} — review What's New below.")
+            }
+            StartupGateState::Ready => {
+                "Republic of Samyukta · Q6 Vertical Slice ready (Pure-Rust Bevy 0.20.1 · EN/ML/HI · CNSA 2.0 mos-pqc).".into()
+            }
+        };
+
         Self {
             campaign,
             ai,
             civic_bridge,
-            screen: ActiveScreen::GazetteDesk,
+            startup_gate,
+            first_run_step: FirstRunStep::WelcomeCharter,
+            terms_charter_expanded: false,
+            active_modal: None,
+            preferences,
+            preferences_path,
+            pqc_keyring,
+            last_pqc_bundle: None,
+            screen: ActiveScreen::TitleHub,
             selected_state_id: "ST-01".into(),
             selected_bill_route: BillRoute::Ordinary,
             selected_persona_id: "meera_nair".into(),
@@ -193,11 +255,77 @@ impl GameSession {
             selected_concept_slug: first_concept,
             last_hearing: None,
             last_deep_link: None,
-            audio_enabled: true,
-            high_contrast: false,
+            audio_enabled,
+            high_contrast,
             pending_audio_cues: Vec::new(),
-            status_banner: "Republic of Samyukta · Q6 Vertical Slice ready (Pure-Rust Bevy 0.20.1 · EN/ML/HI · Ava Core MemKernel).".into(),
+            status_banner,
             dirty_ui: true,
+        }
+    }
+
+    /// Loads OS-standard preferences synchronously before Frame 0 for live interactive launch.
+    pub fn load_from_default_preferences() -> Self {
+        let prefs_path = default_preferences_path();
+        let prefs = prefs_path
+            .as_deref()
+            .map(AppPreferences::load_or_default)
+            .unwrap_or_default();
+        Self::from_preferences(prefs, prefs_path)
+    }
+
+    /// Creates a `Ready` vertical-slice session on `GazetteDesk` for headless/visual/regression harnesses.
+    pub fn new() -> Self {
+        let mut session = Self::from_preferences(AppPreferences::ready_for_current_version(), None);
+        session.screen = ActiveScreen::GazetteDesk;
+        session
+    }
+
+    /// Returns `true` when the persistent `FirstRun` or `UpdateWhatsNew` startup gate owns the screen.
+    pub fn is_startup_gate_blocking(&self) -> bool {
+        self.startup_gate != StartupGateState::Ready
+    }
+
+    fn persist_preferences(&mut self) {
+        self.preferences.locale = self.campaign.locale;
+        self.preferences.theme = self.campaign.theme;
+        self.preferences.high_contrast = self.high_contrast;
+        self.preferences.audio_enabled = self.audio_enabled;
+        if let Some(ref path) = self.preferences_path {
+            let _ = self.preferences.save_atomic(path);
+        }
+    }
+
+    fn execute_pqc_backup(&mut self) {
+        let result = if let Some(ref prefs_path) = self.preferences_path
+            && matches!(
+                self.preferences.backup_destination,
+                SaveBackupDestination::ThisDeviceLocal
+            )
+            && let Some(parent) = prefs_path.parent()
+        {
+            let target = parent.join("backups").join("latest-campaign.mosbackup.json");
+            self.pqc_keyring
+                .export_bundle_atomic(&self.campaign, &self.preferences, &target)
+        } else {
+            self.pqc_keyring
+                .seal_and_sign(&self.campaign, &self.preferences)
+        };
+
+        match result {
+            Ok((bundle, receipt)) => {
+                self.status_banner = format!(
+                    "CNSA 2.0 mos-pqc backup verified ({}) · {} B INNVTKE1 · SHA-512 {}... · ML-DSA-87 OK.",
+                    receipt.destination_label, receipt.sealed_bytes, receipt.payload_sha512_prefix
+                );
+                self.last_pqc_bundle = Some(bundle);
+                self.preferences.last_pqc_backup_receipt = Some(receipt);
+                self.persist_preferences();
+                self.pending_audio_cues.push(AudioCue::DossierSreyas);
+            }
+            Err(err) => {
+                self.status_banner = format!("Backup blocked: {err}");
+                self.pending_audio_cues.push(AudioCue::FirewallBlocked);
+            }
         }
     }
 
@@ -238,6 +366,7 @@ impl GameSession {
             }
             UiAction::SetLocale(locale) => {
                 self.campaign.locale = locale;
+                self.persist_preferences();
                 self.status_banner = format!(
                     "Locale switched to {} ({}).",
                     locale.native_label(),
@@ -248,6 +377,7 @@ impl GameSession {
             UiAction::CycleLocale => {
                 let next = self.campaign.locale.next();
                 self.campaign.locale = next;
+                self.persist_preferences();
                 self.status_banner = format!(
                     "Locale switched to {} ({}).",
                     next.native_label(),
@@ -257,11 +387,13 @@ impl GameSession {
             }
             UiAction::ToggleTheme => {
                 self.campaign.theme = self.campaign.theme.toggle();
+                self.persist_preferences();
                 self.status_banner = format!("Theme switched to {}.", self.campaign.theme.badge_label());
                 self.pending_audio_cues.push(AudioCue::UiClick);
             }
             UiAction::ToggleAudio => {
                 self.audio_enabled = !self.audio_enabled;
+                self.persist_preferences();
                 self.status_banner = if self.audio_enabled {
                     "Procedural chamber audio & SFX enabled.".into()
                 } else {
@@ -270,6 +402,7 @@ impl GameSession {
             }
             UiAction::ToggleHighContrast => {
                 self.high_contrast = !self.high_contrast;
+                self.persist_preferences();
                 self.status_banner = if self.high_contrast {
                     "WCAG AAA+ High-Contrast mode enabled.".into()
                 } else {
@@ -533,6 +666,122 @@ impl GameSession {
                     self.status_banner = format!("SaveArchive pack failed: {e}");
                 }
             },
+            UiAction::ToggleTermsCharterExpanded => {
+                self.terms_charter_expanded = !self.terms_charter_expanded;
+                self.pending_audio_cues.push(AudioCue::UiClick);
+            }
+            UiAction::AdvanceFirstRunToBackupChoice => {
+                self.preferences.terms_charter_acknowledged = true;
+                self.first_run_step = FirstRunStep::SaveBackupChoice;
+                self.status_banner =
+                    "Choose where to store CNSA 2.0 encrypted savegame backups (ML-KEM-1024 + AES-256-GCM + ML-DSA-87)."
+                        .into();
+                self.pending_audio_cues.push(AudioCue::UiClick);
+            }
+            UiAction::BackToFirstRunWelcome => {
+                self.first_run_step = FirstRunStep::WelcomeCharter;
+                self.pending_audio_cues.push(AudioCue::UiClick);
+            }
+            UiAction::SelectBackupDestination(dest) => {
+                match self.preferences.set_backup_destination(dest) {
+                    Ok(()) => {
+                        self.persist_preferences();
+                        self.status_banner = format!(
+                            "Savegame backup destination set to {} ({}).",
+                            self.preferences.backup_destination.display_name(),
+                            self.preferences.backup_destination.resolved_folder_label()
+                        );
+                        self.pending_audio_cues.push(AudioCue::UiClick);
+                    }
+                    Err(err) => {
+                        self.status_banner = format!("{err}");
+                        self.pending_audio_cues.push(AudioCue::FirewallBlocked);
+                    }
+                }
+            }
+            UiAction::SetCustomBackupFolder(path) => {
+                match self
+                    .preferences
+                    .set_backup_destination(SaveBackupDestination::CustomFolder { path })
+                {
+                    Ok(()) => {
+                        self.persist_preferences();
+                        self.status_banner = format!(
+                            "Custom backup folder set to {}.",
+                            self.preferences.custom_backup_folder
+                        );
+                        self.pending_audio_cues.push(AudioCue::UiClick);
+                    }
+                    Err(err) => {
+                        self.status_banner = format!("{err}");
+                        self.pending_audio_cues.push(AudioCue::FirewallBlocked);
+                    }
+                }
+            }
+            UiAction::CompleteFirstRunOnboarding => {
+                match self.preferences.complete_first_run(CURRENT_APP_VERSION) {
+                    Ok(()) => {
+                        self.execute_pqc_backup();
+                        self.startup_gate = StartupGateState::Ready;
+                        self.active_modal = None;
+                        self.screen = ActiveScreen::TitleHub;
+                        self.persist_preferences();
+                        self.pending_audio_cues.push(AudioCue::QuarterAdvance);
+                    }
+                    Err(err) => {
+                        self.status_banner = format!("Cannot complete onboarding: {err}");
+                        self.pending_audio_cues.push(AudioCue::FirewallBlocked);
+                    }
+                }
+            }
+            UiAction::DismissWhatsNew => {
+                if self.startup_gate == StartupGateState::UpdateWhatsNew {
+                    self.preferences.acknowledge_whats_new(CURRENT_APP_VERSION);
+                    self.startup_gate = StartupGateState::Ready;
+                    self.persist_preferences();
+                    self.status_banner = format!(
+                        "Welcome back to Ministers of State v{CURRENT_APP_VERSION} · Ready for campaign."
+                    );
+                    self.pending_audio_cues.push(AudioCue::UiClick);
+                } else if self.active_modal == Some(SettingsModal::WhatsNew) {
+                    self.active_modal = None;
+                    self.pending_audio_cues.push(AudioCue::UiClick);
+                }
+            }
+            UiAction::ReopenWhatsNew => {
+                if self.startup_gate == StartupGateState::Ready {
+                    self.active_modal = Some(SettingsModal::WhatsNew);
+                    self.pending_audio_cues.push(AudioCue::UiClick);
+                }
+            }
+            UiAction::ReopenTermsCharter => {
+                if self.startup_gate == StartupGateState::Ready {
+                    self.active_modal = Some(SettingsModal::TermsCharter);
+                    self.pending_audio_cues.push(AudioCue::UiClick);
+                }
+            }
+            UiAction::ReopenBackupChoice => {
+                if self.startup_gate == StartupGateState::Ready {
+                    self.active_modal = Some(SettingsModal::SaveBackupChoice);
+                    self.pending_audio_cues.push(AudioCue::UiClick);
+                }
+            }
+            UiAction::ReopenWelcomeGuide => {
+                if self.startup_gate == StartupGateState::Ready {
+                    self.active_modal = Some(SettingsModal::WelcomeGuide);
+                    self.pending_audio_cues.push(AudioCue::UiClick);
+                }
+            }
+            UiAction::CloseSettingsModal => {
+                // Persistent FirstRun and UpdateWhatsNew startup gates NEVER auto-dismiss or escape.
+                if self.startup_gate == StartupGateState::Ready && self.active_modal.is_some() {
+                    self.active_modal = None;
+                    self.pending_audio_cues.push(AudioCue::UiClick);
+                }
+            }
+            UiAction::RunPqcBackupNow => {
+                self.execute_pqc_backup();
+            }
         }
         self.dirty_ui = true;
     }
@@ -622,6 +871,9 @@ impl GameSession {
                     .find(|&p| self.campaign.party.level_of(p) < 3)
                     .unwrap_or(DdfPillar::SovereigntyVotingOmov);
                 self.dispatch(UiAction::AdvanceDdf(next_pillar));
+            }
+            ActiveScreen::Settings => {
+                self.dispatch(UiAction::RunPqcBackupNow);
             }
         }
     }

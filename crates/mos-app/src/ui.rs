@@ -17,7 +17,11 @@ use bevy::text::LineHeight;
 use bevy::ui_widgets::{Activate, Button as UiButton};
 use mos_core::{CareerAct, Locale, ProvenanceRing};
 use mos_data::{samyukta_personas, ui_label};
-use mos_sim::{BillRoute, DdfPillar, FcWeightAxis};
+use mos_sim::{
+    BillRoute, CURRENT_APP_VERSION, CUSTOM_BACKUP_FOLDER_PRESETS, DdfPillar, FcWeightAxis,
+    FirstRunStep, PQC_BACKUP_CIPHER_LABEL, SaveBackupDestination, SettingsModal, StartupGateState,
+    TERMS_PRIVACY_CHARTER, WELCOME_HIGHLIGHTS, WHATS_NEW_V0_2_0,
+};
 
 /// Marker component for the single root UI container rebuilt whenever `GameSession::dirty_ui` is set.
 #[derive(Component)]
@@ -55,6 +59,8 @@ pub fn shortcut_action_for_key(key: KeyCode) -> Option<UiAction> {
         KeyCode::Digit5 => Some(UiAction::Navigate(ActiveScreen::AiCabinetHearing)),
         KeyCode::Digit6 => Some(UiAction::Navigate(ActiveScreen::CivicCodex)),
         KeyCode::Digit7 => Some(UiAction::Navigate(ActiveScreen::PartyDdfBoard)),
+        KeyCode::Digit8 => Some(UiAction::Navigate(ActiveScreen::Settings)),
+        KeyCode::Escape => Some(UiAction::CloseSettingsModal),
         KeyCode::Tab | KeyCode::ArrowRight => Some(UiAction::NextScreen),
         KeyCode::ArrowLeft => Some(UiAction::PrevScreen),
         KeyCode::ArrowDown => Some(UiAction::CycleSecondaryFocus(1)),
@@ -89,18 +95,49 @@ pub fn gamepad_action_for_button(btn: GamepadButton) -> Option<UiAction> {
     }
 }
 
-/// Handles keyboard navigation (`1`–`7`, `Tab`/`←`/`→`, `↑`/`↓`, `T`, `L`, `M`, `H`, `R`, `E`, `S`).
+/// Returns `true` for harmless visual/accessibility preview toggles allowed during startup overlays.
+fn is_safe_overlay_preview_action(action: &UiAction) -> bool {
+    matches!(
+        action,
+        UiAction::ToggleTheme
+            | UiAction::CycleLocale
+            | UiAction::ToggleAudio
+            | UiAction::ToggleHighContrast
+    )
+}
+
+/// Handles keyboard navigation (`1`–`8`, `Tab`/`←`/`→`, `↑`/`↓`, `T`, `L`, `M`, `H`, `R`, `E`, `S`, `Esc`).
+/// Strictly preserves persistent `FirstRun` & `UpdateWhatsNew` startup gates (never auto-dismisses).
 pub fn handle_keyboard_shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
     mut session: ResMut<GameSession>,
 ) {
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    let gate_blocking = session.is_startup_gate_blocking();
+    let modal_open = session.active_modal.is_some();
+
     for key in keys.get_just_pressed() {
         if *key == KeyCode::Tab && shift {
-            session.dispatch(UiAction::PrevScreen);
+            if !gate_blocking && !modal_open {
+                session.dispatch(UiAction::PrevScreen);
+            }
             break;
         }
         if let Some(action) = shortcut_action_for_key(*key) {
+            if gate_blocking {
+                if is_safe_overlay_preview_action(&action) {
+                    session.dispatch(action);
+                }
+                break;
+            }
+            if modal_open {
+                if matches!(action, UiAction::CloseSettingsModal)
+                    || is_safe_overlay_preview_action(&action)
+                {
+                    session.dispatch(action);
+                }
+                break;
+            }
             session.dispatch(action);
             break;
         }
@@ -126,11 +163,16 @@ pub fn handle_gamepad_navigation(
         GamepadButton::Start,
         GamepadButton::Select,
     ];
+    let gate_blocking = session.is_startup_gate_blocking();
+    let modal_open = session.active_modal.is_some();
     for pad in &gamepads {
         for btn in CHECKED {
             if pad.just_pressed(btn)
                 && let Some(action) = gamepad_action_for_button(btn)
             {
+                if (gate_blocking || modal_open) && !is_safe_overlay_preview_action(&action) {
+                    return;
+                }
                 session.dispatch(action);
                 return;
             }
@@ -163,7 +205,10 @@ pub fn rebuild_ui_when_dirty(
         line_height: line_height_for_locale(session.campaign.locale),
     };
 
-    let hearing_brief = if session.screen == ActiveScreen::AiCabinetHearing {
+    let hearing_brief = if session.startup_gate == StartupGateState::Ready
+        && session.active_modal.is_none()
+        && session.screen == ActiveScreen::AiCabinetHearing
+    {
         let pid = session.selected_persona_id.clone();
         session
             .ai
@@ -188,6 +233,37 @@ pub fn rebuild_ui_when_dirty(
             BackgroundColor(colors.bg_canvas),
         ))
         .with_children(|root| {
+            // Zero-Flash 3-State Startup Gate: FirstRun and UpdateWhatsNew own Frame 0 completely.
+            match session.startup_gate {
+                StartupGateState::FirstRun => {
+                    spawn_wave33_first_run_overlay(root, &session, &colors, &tx);
+                    return;
+                }
+                StartupGateState::UpdateWhatsNew => {
+                    spawn_wave33_whats_new_overlay(root, &session, &colors, &tx, true);
+                    return;
+                }
+                StartupGateState::Ready => {}
+            }
+
+            if let Some(modal) = session.active_modal {
+                match modal {
+                    SettingsModal::WhatsNew => {
+                        spawn_wave33_whats_new_overlay(root, &session, &colors, &tx, false);
+                    }
+                    SettingsModal::TermsCharter => {
+                        spawn_wave33_charter_modal(root, &session, &colors, &tx);
+                    }
+                    SettingsModal::SaveBackupChoice => {
+                        spawn_wave33_backup_choice_overlay(root, &session, &colors, &tx, false);
+                    }
+                    SettingsModal::WelcomeGuide => {
+                        spawn_wave33_welcome_guide_modal(root, &session, &colors, &tx);
+                    }
+                }
+                return;
+            }
+
             spawn_top_command_bar(root, &session, &colors, &tx);
             spawn_nav_bar(root, &session, &colors, &tx);
 
@@ -224,6 +300,9 @@ pub fn rebuild_ui_when_dirty(
                     }
                     ActiveScreen::PartyDdfBoard => {
                         spawn_screen_g08_ddf(body, &session, &colors, &tx)
+                    }
+                    ActiveScreen::Settings => {
+                        spawn_screen_g09_settings(body, &session, &colors, &tx)
                     }
                 });
 
@@ -1912,6 +1991,917 @@ fn spawn_screen_g08_ddf(
                     }
                 });
             }
+        });
+    });
+}
+
+fn spawn_wave33_overlay_shell(
+    parent: &mut ChildSpawnerCommands,
+    max_width_px: f32,
+    c: &ThemeColors,
+    build: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    parent
+        .spawn(Node {
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            padding: UiRect::all(Val::Px(16.0)),
+            ..default()
+        })
+        .with_children(|center| {
+            center
+                .spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        max_width: Val::Px(max_width_px),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(Val::Px(22.0)),
+                        row_gap: Val::Px(12.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(14.0)),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    BackgroundColor(c.bg_surface_solid),
+                    BorderColor::all(c.border_hairline),
+                ))
+                .with_children(build);
+        });
+}
+
+fn spawn_wave33_first_run_overlay(
+    parent: &mut ChildSpawnerCommands,
+    session: &GameSession,
+    c: &ThemeColors,
+    tx: &TextStyleCtx<'_>,
+) {
+    match session.first_run_step {
+        FirstRunStep::WelcomeCharter => {
+            spawn_wave33_welcome_step(parent, session, c, tx, true);
+        }
+        FirstRunStep::SaveBackupChoice => {
+            spawn_wave33_backup_choice_overlay(parent, session, c, tx, true);
+        }
+    }
+}
+
+fn spawn_wave33_welcome_step(
+    parent: &mut ChildSpawnerCommands,
+    session: &GameSession,
+    c: &ThemeColors,
+    tx: &TextStyleCtx<'_>,
+    is_first_run: bool,
+) {
+    let loc = session.campaign.locale;
+    spawn_wave33_overlay_shell(parent, 1040.0, c, |card| {
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: Val::Px(8.0),
+            row_gap: Val::Px(6.0),
+            ..default()
+        })
+        .with_children(|hdr| {
+            spawn_pill(
+                hdr,
+                if is_first_run {
+                    "STEP 1 OF 2 · MINISTERS OF STATE v0.2.0"
+                } else {
+                    "WELCOME GUIDE · MINISTERS OF STATE v0.2.0"
+                },
+                c.seal_bronze,
+                c.tint_bronze,
+                tx,
+            );
+            hdr.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(6.0),
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|toggles| {
+                for l in Locale::ALL {
+                    let active = loc == l;
+                    spawn_button(
+                        toggles,
+                        l.native_label(),
+                        UiAction::SetLocale(l),
+                        if active { c.tint_bronze } else { c.bg_surface_elevated },
+                        if active { c.seal_bronze } else { c.text_secondary },
+                        if active { c.seal_bronze } else { c.border_strong },
+                        tx,
+                    );
+                }
+                spawn_button(
+                    toggles,
+                    session.campaign.theme.badge_label(),
+                    UiAction::ToggleTheme,
+                    c.bg_surface_elevated,
+                    c.text_primary,
+                    c.border_strong,
+                    tx,
+                );
+            });
+        });
+
+        spawn_text(card, ui_label("welcome_title", loc), 26.0, c.text_primary, tx);
+        spawn_text(card, ui_label("tagline", loc), 14.0, c.seal_bronze, tx);
+
+        // 3 Crisp Visual Highlight Cards
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            column_gap: Val::Px(10.0),
+            row_gap: Val::Px(10.0),
+            flex_wrap: FlexWrap::Wrap,
+            ..default()
+        })
+        .with_children(|row| {
+            let accents = [
+                (c.chamber_emerald, c.tint_emerald),
+                (c.seal_bronze, c.tint_bronze),
+                (c.judiciary_slate, c.tint_judiciary),
+            ];
+            for (idx, hl) in WELCOME_HIGHLIGHTS.iter().enumerate() {
+                let (fg, bg) = accents[idx % accents.len()];
+                row.spawn((
+                    Node {
+                        flex_grow: 1.0,
+                        min_width: Val::Px(280.0),
+                        flex_basis: Val::Px(290.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(Val::Px(12.0)),
+                        row_gap: Val::Px(6.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(10.0)),
+                        ..default()
+                    },
+                    BackgroundColor(c.bg_surface_elevated),
+                    BorderColor::all(c.border_strong),
+                ))
+                .with_children(|item| {
+                    spawn_pill(item, hl.badge, fg, bg, tx);
+                    spawn_text(item, hl.title, 14.0, c.text_primary, tx);
+                    spawn_text(item, hl.summary, 12.0, c.text_secondary, tx);
+                });
+            }
+        });
+
+        // Collapsed-by-Default Expandable Terms, Offline Privacy & Fictional Simulation Charter
+        card.spawn((
+            Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(Val::Px(12.0)),
+                row_gap: Val::Px(8.0),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: BorderRadius::all(Val::Px(10.0)),
+                ..default()
+            },
+            BackgroundColor(c.bg_surface_elevated),
+            BorderColor::all(c.border_hairline),
+        ))
+        .with_children(|acc| {
+            acc.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|hdr| {
+                spawn_text(
+                    hdr,
+                    "Terms, Offline Privacy & Fictional Political Simulation Charter",
+                    13.0,
+                    c.text_primary,
+                    tx,
+                );
+                spawn_button(
+                    hdr,
+                    if session.terms_charter_expanded {
+                        "Hide Charter [-]"
+                    } else {
+                        "Read Charter [+]"
+                    },
+                    UiAction::ToggleTermsCharterExpanded,
+                    c.bg_surface_solid,
+                    c.seal_bronze,
+                    c.border_hairline,
+                    tx,
+                );
+            });
+
+            if session.terms_charter_expanded {
+                for sec in TERMS_PRIVACY_CHARTER {
+                    spawn_text(acc, sec.heading, 12.0, c.chamber_emerald, tx);
+                    spawn_text(acc, sec.body, 11.0, c.text_secondary, tx);
+                }
+            } else {
+                spawn_text(
+                    acc,
+                    "100% offline-first · Zero telemetry · Fictional Republic of Samyukta · Apache-2.0 · Expand anytime here or in Settings.",
+                    11.0,
+                    c.text_secondary,
+                    tx,
+                );
+            }
+        });
+
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(10.0),
+            margin: UiRect::top(Val::Px(4.0)),
+            ..default()
+        })
+        .with_children(|footer| {
+            spawn_text(
+                footer,
+                if is_first_run {
+                    "Next: choose where your CNSA 2.0 encrypted saves live (local or your own sync folder)."
+                } else {
+                    "Re-open this guide, Charter, or Save Backup settings anytime from G09 Settings."
+                },
+                11.0,
+                c.text_secondary,
+                tx,
+            );
+            if is_first_run {
+                spawn_button(
+                    footer,
+                    "Choose Save Backup ->",
+                    UiAction::AdvanceFirstRunToBackupChoice,
+                    c.chamber_emerald,
+                    c.text_on_accent,
+                    c.chamber_emerald,
+                    tx,
+                );
+            } else {
+                spawn_button(
+                    footer,
+                    "Return to Settings",
+                    UiAction::CloseSettingsModal,
+                    c.chamber_emerald,
+                    c.text_on_accent,
+                    c.chamber_emerald,
+                    tx,
+                );
+            }
+        });
+    });
+}
+
+fn spawn_wave33_backup_choice_overlay(
+    parent: &mut ChildSpawnerCommands,
+    session: &GameSession,
+    c: &ThemeColors,
+    tx: &TextStyleCtx<'_>,
+    is_first_run: bool,
+) {
+    let loc = session.campaign.locale;
+    let active_dest = &session.preferences.backup_destination;
+    let catalog = SaveBackupDestination::catalog(&session.preferences.custom_backup_folder);
+
+    spawn_wave33_overlay_shell(parent, 1080.0, c, |card| {
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: Val::Px(8.0),
+            row_gap: Val::Px(6.0),
+            ..default()
+        })
+        .with_children(|hdr| {
+            spawn_pill(
+                hdr,
+                if is_first_run {
+                    "STEP 2 OF 2 · WHATSAPP-STYLE SAVEGAME BACKUP"
+                } else {
+                    "SETTINGS · ENCRYPTED SAVEGAME BACKUP CHOICE"
+                },
+                c.chamber_emerald,
+                c.tint_emerald,
+                tx,
+            );
+            spawn_pill(
+                hdr,
+                &format!("mos-pqc · {PQC_BACKUP_CIPHER_LABEL}"),
+                c.judiciary_slate,
+                c.tint_judiciary,
+                tx,
+            );
+        });
+
+        spawn_text(card, ui_label("backup_step_title", loc), 22.0, c.text_primary, tx);
+        spawn_text(
+            card,
+            "Campaign saves & preferences are sealed locally with FIPS 203 ML-KEM-1024 + AES-256-GCM (INNVTKE1) and signed with Composite Ed25519 + ML-DSA-87 before leaving the game.",
+            12.0,
+            c.text_secondary,
+            tx,
+        );
+
+        // 6 WhatsApp-style Destination Choices (5 active + 1 disabled/badged Innvt One)
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: Val::Px(10.0),
+            row_gap: Val::Px(8.0),
+            ..default()
+        })
+        .with_children(|grid| {
+            for dest in catalog {
+                let selectable = dest.is_selectable();
+                let is_selected = std::mem::discriminant(&dest) == std::mem::discriminant(active_dest);
+                let (bg, border, title_fg, badge_fg, badge_bg) = if !selectable {
+                    (
+                        c.bg_canvas,
+                        c.border_strong,
+                        c.text_secondary,
+                        c.seal_bronze,
+                        c.tint_bronze,
+                    )
+                } else if is_selected {
+                    (
+                        c.tint_emerald,
+                        c.chamber_emerald,
+                        c.chamber_emerald,
+                        c.chamber_emerald,
+                        c.tint_emerald,
+                    )
+                } else {
+                    (
+                        c.bg_surface_elevated,
+                        c.border_strong,
+                        c.text_primary,
+                        c.judiciary_slate,
+                        c.tint_judiciary,
+                    )
+                };
+
+                let title_str = if is_selected && selectable {
+                    format!("[SELECTED] {}", dest.display_name())
+                } else if !selectable {
+                    format!("[DISABLED] {}", dest.display_name())
+                } else {
+                    dest.display_name().to_string()
+                };
+
+                grid.spawn((
+                    UiButton,
+                    ActionButton(UiAction::SelectBackupDestination(dest.clone())),
+                    Node {
+                        width: Val::Px(496.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(Val::Px(10.0)),
+                        row_gap: Val::Px(4.0),
+                        border: UiRect::all(Val::Px(if is_selected { 2.0 } else { 1.0 })),
+                        border_radius: BorderRadius::all(Val::Px(10.0)),
+                        ..default()
+                    },
+                    BackgroundColor(bg),
+                    BorderColor::all(border),
+                ))
+                .with_children(|row| {
+                    row.spawn(Node {
+                        width: Val::Percent(100.0),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(6.0),
+                        ..default()
+                    })
+                    .with_children(|top| {
+                        spawn_text(top, &title_str, 13.0, title_fg, tx);
+                        spawn_pill(top, dest.badge_label(), badge_fg, badge_bg, tx);
+                    });
+                    spawn_text(row, dest.description(), 11.0, c.text_secondary, tx);
+                });
+            }
+        });
+
+        // Custom folder quick presets when CustomFolder is selected
+        if matches!(active_dest, SaveBackupDestination::CustomFolder { .. }) {
+            card.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(6.0),
+                row_gap: Val::Px(6.0),
+                ..default()
+            })
+            .with_children(|presets| {
+                spawn_text(presets, "Custom Folder Target:", 11.0, c.seal_bronze, tx);
+                for preset in CUSTOM_BACKUP_FOLDER_PRESETS {
+                    let active = session.preferences.custom_backup_folder == preset;
+                    spawn_button(
+                        presets,
+                        preset,
+                        UiAction::SetCustomBackupFolder(preset.to_string()),
+                        if active { c.tint_bronze } else { c.bg_surface_elevated },
+                        if active { c.seal_bronze } else { c.text_primary },
+                        if active { c.seal_bronze } else { c.border_strong },
+                        tx,
+                    );
+                }
+            });
+        }
+
+        if let Some(ref receipt) = session.preferences.last_pqc_backup_receipt {
+            spawn_pill(
+                card,
+                &format!(
+                    "VERIFIED RECEIPT · {} · {} B INNVTKE1 · SHA-512 {}... · ML-DSA-87: {}",
+                    receipt.destination_label,
+                    receipt.sealed_bytes,
+                    receipt.payload_sha512_prefix,
+                    if receipt.signature_verified && receipt.roundtrip_verified {
+                        "PASS"
+                    } else {
+                        "UNVERIFIED"
+                    }
+                ),
+                c.chamber_emerald,
+                c.tint_emerald,
+                tx,
+            );
+        } else {
+            spawn_text(card, &session.status_banner, 11.0, c.seal_bronze, tx);
+        }
+
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(8.0),
+            margin: UiRect::top(Val::Px(4.0)),
+            ..default()
+        })
+        .with_children(|footer| {
+            footer
+                .spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|left| {
+                    if is_first_run {
+                        spawn_button(
+                            left,
+                            "<- Back to Welcome",
+                            UiAction::BackToFirstRunWelcome,
+                            c.bg_surface_elevated,
+                            c.text_primary,
+                            c.border_strong,
+                            tx,
+                        );
+                    }
+                    spawn_button(
+                        left,
+                        "Create & Verify CNSA 2.0 Backup Now",
+                        UiAction::RunPqcBackupNow,
+                        c.tint_judiciary,
+                        c.judiciary_slate,
+                        c.judiciary_slate,
+                        tx,
+                    );
+                });
+
+            if is_first_run {
+                spawn_button(
+                    footer,
+                    "Save Backup Choice & Enter Campaign ->",
+                    UiAction::CompleteFirstRunOnboarding,
+                    c.chamber_emerald,
+                    c.text_on_accent,
+                    c.chamber_emerald,
+                    tx,
+                );
+            } else {
+                spawn_button(
+                    footer,
+                    "Done · Return to Settings",
+                    UiAction::CloseSettingsModal,
+                    c.chamber_emerald,
+                    c.text_on_accent,
+                    c.chamber_emerald,
+                    tx,
+                );
+            }
+        });
+    });
+}
+
+fn spawn_wave33_whats_new_overlay(
+    parent: &mut ChildSpawnerCommands,
+    session: &GameSession,
+    c: &ThemeColors,
+    tx: &TextStyleCtx<'_>,
+    is_startup_gate: bool,
+) {
+    let loc = session.campaign.locale;
+    spawn_wave33_overlay_shell(parent, 960.0, c, |card| {
+        spawn_pill(
+            card,
+            &format!(
+                "{} · VERSION v{CURRENT_APP_VERSION}",
+                if is_startup_gate {
+                    "UPDATED RELEASE"
+                } else {
+                    "SETTINGS · RELEASE NOTES"
+                }
+            ),
+            c.chamber_emerald,
+            c.tint_emerald,
+            tx,
+        );
+        spawn_text(card, ui_label("whats_new_title", loc), 24.0, c.text_primary, tx);
+        spawn_text(
+            card,
+            "Shown once per version upgrade and available anytime from G09 Settings.",
+            12.0,
+            c.text_secondary,
+            tx,
+        );
+
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: Val::Px(10.0),
+            row_gap: Val::Px(10.0),
+            ..default()
+        })
+        .with_children(|grid| {
+            for item in WHATS_NEW_V0_2_0 {
+                grid.spawn((
+                    Node {
+                        width: Val::Px(438.0),
+                        flex_direction: FlexDirection::Column,
+                        padding: UiRect::all(Val::Px(12.0)),
+                        row_gap: Val::Px(5.0),
+                        border: UiRect::all(Val::Px(1.0)),
+                        border_radius: BorderRadius::all(Val::Px(10.0)),
+                        ..default()
+                    },
+                    BackgroundColor(c.bg_surface_elevated),
+                    BorderColor::all(c.border_strong),
+                ))
+                .with_children(|box_col| {
+                    spawn_pill(box_col, item.badge, c.seal_bronze, c.tint_bronze, tx);
+                    spawn_text(box_col, item.title, 14.0, c.text_primary, tx);
+                    spawn_text(box_col, item.detail, 12.0, c.text_secondary, tx);
+                });
+            }
+        });
+
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::FlexEnd,
+            margin: UiRect::top(Val::Px(4.0)),
+            ..default()
+        })
+        .with_children(|footer| {
+            spawn_button(
+                footer,
+                if is_startup_gate {
+                    "Continue to Ministers of State ->"
+                } else {
+                    "Close Release Notes"
+                },
+                UiAction::DismissWhatsNew,
+                c.chamber_emerald,
+                c.text_on_accent,
+                c.chamber_emerald,
+                tx,
+            );
+        });
+    });
+}
+
+fn spawn_wave33_charter_modal(
+    parent: &mut ChildSpawnerCommands,
+    _session: &GameSession,
+    c: &ThemeColors,
+    tx: &TextStyleCtx<'_>,
+) {
+    spawn_wave33_overlay_shell(parent, 920.0, c, |card| {
+        spawn_pill(
+            card,
+            "SETTINGS · TERMS, PRIVACY & FICTIONAL SIMULATION CHARTER",
+            c.seal_bronze,
+            c.tint_bronze,
+            tx,
+        );
+        spawn_text(
+            card,
+            "Terms, Offline Privacy & Fictional Political Simulation Charter",
+            22.0,
+            c.text_primary,
+            tx,
+        );
+
+        for sec in TERMS_PRIVACY_CHARTER {
+            card.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(Val::Px(11.0)),
+                    row_gap: Val::Px(4.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(8.0)),
+                    ..default()
+                },
+                BackgroundColor(c.bg_surface_elevated),
+                BorderColor::all(c.border_strong),
+            ))
+            .with_children(|item| {
+                spawn_text(item, sec.heading, 13.0, c.chamber_emerald, tx);
+                spawn_text(item, sec.body, 12.0, c.text_secondary, tx);
+            });
+        }
+
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::FlexEnd,
+            ..default()
+        })
+        .with_children(|footer| {
+            spawn_button(
+                footer,
+                "Return to Settings",
+                UiAction::CloseSettingsModal,
+                c.chamber_emerald,
+                c.text_on_accent,
+                c.chamber_emerald,
+                tx,
+            );
+        });
+    });
+}
+
+fn spawn_wave33_welcome_guide_modal(
+    parent: &mut ChildSpawnerCommands,
+    session: &GameSession,
+    c: &ThemeColors,
+    tx: &TextStyleCtx<'_>,
+) {
+    spawn_wave33_welcome_step(parent, session, c, tx, false);
+}
+
+fn spawn_screen_g09_settings(
+    parent: &mut ChildSpawnerCommands,
+    session: &GameSession,
+    c: &ThemeColors,
+    tx: &TextStyleCtx<'_>,
+) {
+    let camp = &session.campaign;
+    let loc = camp.locale;
+    let prefs = &session.preferences;
+
+    spawn_card(parent, c, |card| {
+        spawn_text(card, ui_label("settings_header", loc), 14.0, c.seal_bronze, tx);
+
+        card.spawn(Node {
+            width: Val::Percent(100.0),
+            flex_grow: 1.0,
+            flex_direction: FlexDirection::Row,
+            column_gap: Val::Px(12.0),
+            ..default()
+        })
+        .with_children(|cols| {
+            // Left Column: Preferences & Wave 33 Re-Entry Controls
+            cols.spawn((
+                Node {
+                    width: Val::Percent(48.0),
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(Val::Px(14.0)),
+                    row_gap: Val::Px(10.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(10.0)),
+                    ..default()
+                },
+                BackgroundColor(c.bg_surface_elevated),
+                BorderColor::all(c.border_strong),
+            ))
+            .with_children(|left| {
+                spawn_text(left, "DISPLAY, LANGUAGE & ACCESSIBILITY", 12.0, c.seal_bronze, tx);
+                left.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
+                    column_gap: Val::Px(6.0),
+                    row_gap: Val::Px(6.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for l in Locale::ALL {
+                        let active = camp.locale == l;
+                        spawn_button(
+                            row,
+                            l.native_label(),
+                            UiAction::SetLocale(l),
+                            if active { c.tint_bronze } else { c.bg_surface_solid },
+                            if active { c.seal_bronze } else { c.text_primary },
+                            if active { c.seal_bronze } else { c.border_strong },
+                            tx,
+                        );
+                    }
+                    spawn_button(
+                        row,
+                        camp.theme.badge_label(),
+                        UiAction::ToggleTheme,
+                        c.bg_surface_solid,
+                        c.text_primary,
+                        c.border_strong,
+                        tx,
+                    );
+                    spawn_button(
+                        row,
+                        ui_label(
+                            if session.high_contrast {
+                                "contrast_high"
+                            } else {
+                                "contrast_standard"
+                            },
+                            loc,
+                        ),
+                        UiAction::ToggleHighContrast,
+                        c.bg_surface_solid,
+                        c.seal_bronze,
+                        c.border_strong,
+                        tx,
+                    );
+                    spawn_button(
+                        row,
+                        ui_label(
+                            if session.audio_enabled {
+                                "audio_on"
+                            } else {
+                                "audio_muted"
+                            },
+                            loc,
+                        ),
+                        UiAction::ToggleAudio,
+                        c.bg_surface_solid,
+                        c.chamber_emerald,
+                        c.border_strong,
+                        tx,
+                    );
+                });
+
+                spawn_text(
+                    left,
+                    "RELEASE NOTES, CHARTER & ONBOARDING RE-ENTRY",
+                    12.0,
+                    c.seal_bronze,
+                    tx,
+                );
+                spawn_text(
+                    left,
+                    &format!(
+                        "Version v{CURRENT_APP_VERSION} · Last seen What's New: {} · Charter acknowledged: {}",
+                        prefs.last_seen_version.as_deref().unwrap_or("unseen"),
+                        if prefs.terms_charter_acknowledged { "Yes" } else { "No" }
+                    ),
+                    11.0,
+                    c.text_secondary,
+                    tx,
+                );
+                spawn_button(
+                    left,
+                    "Open What's New (v0.2.0) ->",
+                    UiAction::ReopenWhatsNew,
+                    c.tint_emerald,
+                    c.chamber_emerald,
+                    c.chamber_emerald,
+                    tx,
+                );
+                spawn_button(
+                    left,
+                    "Open Terms, Offline Privacy & Simulation Charter ->",
+                    UiAction::ReopenTermsCharter,
+                    c.bg_surface_solid,
+                    c.text_primary,
+                    c.border_strong,
+                    tx,
+                );
+                spawn_button(
+                    left,
+                    "Replay Calm Welcome Overview ->",
+                    UiAction::ReopenWelcomeGuide,
+                    c.bg_surface_solid,
+                    c.text_secondary,
+                    c.border_strong,
+                    tx,
+                );
+            });
+
+            // Right Column: WhatsApp-Style Save Backup Destination & CNSA 2.0 mos-pqc Custody
+            cols.spawn((
+                Node {
+                    width: Val::Percent(52.0),
+                    flex_direction: FlexDirection::Column,
+                    padding: UiRect::all(Val::Px(14.0)),
+                    row_gap: Val::Px(10.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: BorderRadius::all(Val::Px(10.0)),
+                    ..default()
+                },
+                BackgroundColor(c.bg_surface_elevated),
+                BorderColor::all(c.border_hairline),
+            ))
+            .with_children(|right| {
+                spawn_text(
+                    right,
+                    "ENCRYPTED SAVEGAME BACKUP CUSTODY (mos-pqc)",
+                    12.0,
+                    c.seal_bronze,
+                    tx,
+                );
+                spawn_pill(
+                    right,
+                    &format!("ACTIVE DESTINATION: {}", prefs.backup_destination.display_name()),
+                    c.chamber_emerald,
+                    c.tint_emerald,
+                    tx,
+                );
+                spawn_kv_row(
+                    right,
+                    "Folder Target",
+                    &prefs.backup_destination.resolved_folder_label(),
+                    c,
+                    tx,
+                );
+                spawn_kv_row(right, "Cipher Suite", PQC_BACKUP_CIPHER_LABEL, c, tx);
+
+                if let Some(ref r) = prefs.last_pqc_backup_receipt {
+                    spawn_kv_row(
+                        right,
+                        "Last Verified Backup",
+                        &format!(
+                            "Q{} · {} B INNVTKE1 · SHA-512 {}...",
+                            r.campaign_quarter, r.sealed_bytes, r.payload_sha512_prefix
+                        ),
+                        c,
+                        tx,
+                    );
+                } else {
+                    spawn_kv_row(right, "Last Verified Backup", "None yet (run verification below)", c, tx);
+                }
+
+                right
+                    .spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: Val::Px(8.0),
+                        row_gap: Val::Px(8.0),
+                        ..default()
+                    })
+                    .with_children(|actions| {
+                        spawn_button(
+                            actions,
+                            "Change Save Backup Destination ->",
+                            UiAction::ReopenBackupChoice,
+                            c.chamber_emerald,
+                            c.text_on_accent,
+                            c.chamber_emerald,
+                            tx,
+                        );
+                        spawn_button(
+                            actions,
+                            "Create & Verify CNSA 2.0 Backup Now",
+                            UiAction::RunPqcBackupNow,
+                            c.tint_judiciary,
+                            c.judiciary_slate,
+                            c.judiciary_slate,
+                            tx,
+                        );
+                    });
+
+                spawn_pill(
+                    right,
+                    "Innvt One Cloud Saves · Coming Soon — Paid Subscription (Framework / SharedServices Gateway Only)",
+                    c.seal_bronze,
+                    c.tint_bronze,
+                    tx,
+                );
+            });
         });
     });
 }

@@ -26,6 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 mos-core = { path = "crates/mos-core" }
+mos-pqc = { path = "crates/mos-pqc" }
 mos-data = { path = "crates/mos-data" }
 mos-sim = { path = "crates/mos-sim" }
 

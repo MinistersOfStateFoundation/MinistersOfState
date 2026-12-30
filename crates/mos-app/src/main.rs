@@ -38,11 +38,13 @@ use fonts::{UiFontStack, setup_indic_font_stack};
 use mos_ai::{PERSONA_MEMKERNEL_BYTES, RashtreeyaCivicBridge};
 #[cfg(not(target_arch = "wasm32"))]
 use mos_core::{Locale, ProvenanceRing, SemanticPalette};
-use mos_core::ThemeMode;
 #[cfg(not(target_arch = "wasm32"))]
 use mos_data::ScenarioModV1;
 #[cfg(not(target_arch = "wasm32"))]
-use mos_sim::{BillRoute, FcWeightAxis};
+use mos_sim::{
+    AppPreferences, BillRoute, FcWeightAxis, FirstRunStep, SaveBackupDestination, SettingsModal,
+    StartupGateState,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use state::{ActiveScreen, SAMPLE_SCENARIO_MOD_JSON, UiAction};
 use state::GameSession;
@@ -313,8 +315,42 @@ fn run_headless_smoke() -> Result<String, String> {
         return Err("LoadSampleScenarioMod did not transition cleanly".into());
     }
 
+    // 8. Verify Wave 33 Zero-Flash Startup Gate, WhatsApp-Style mos-pqc Backup Choice & Settings Re-Entry
+    let mut wave33 = GameSession::from_preferences(AppPreferences::default(), None);
+    if wave33.startup_gate != StartupGateState::FirstRun {
+        return Err("Wave 33 fresh preferences must start in persistent FirstRun gate".into());
+    }
+    wave33.dispatch(UiAction::CloseSettingsModal);
+    if wave33.startup_gate != StartupGateState::FirstRun {
+        return Err("FirstRun must NEVER auto-dismiss or close via CloseSettingsModal".into());
+    }
+    wave33.dispatch(UiAction::AdvanceFirstRunToBackupChoice);
+    if wave33.first_run_step != FirstRunStep::SaveBackupChoice {
+        return Err("FirstRun did not advance to SaveBackupChoice".into());
+    }
+    wave33.dispatch(UiAction::SelectBackupDestination(
+        SaveBackupDestination::InnvtOneCloudSaves,
+    ));
+    if wave33.preferences.backup_destination != SaveBackupDestination::ThisDeviceLocal {
+        return Err("InnvtOneCloudSaves must fail closed and remain disabled".into());
+    }
+    wave33.dispatch(UiAction::SelectBackupDestination(
+        SaveBackupDestination::GoogleDrive,
+    ));
+    wave33.dispatch(UiAction::CompleteFirstRunOnboarding);
+    if wave33.startup_gate != StartupGateState::Ready
+        || wave33.screen != ActiveScreen::TitleHub
+        || wave33.preferences.last_pqc_backup_receipt.is_none()
+    {
+        return Err("Wave 33 onboarding completion failed to verify mos-pqc backup & enter Ready".into());
+    }
+    wave33.dispatch(UiAction::ReopenWhatsNew);
+    if wave33.active_modal != Some(SettingsModal::WhatsNew) {
+        return Err("Settings re-entry failed to open What's New modal".into());
+    }
+
     Ok(format!(
-        "HEADLESS_SMOKE=PASS memkernel_backend={} concepts={} sample_mod={} personas={} fonts={} audio_cues={} amk1_roundtrip=OK crc32_roundtrip=OK firewall_one_way=OK",
+        "HEADLESS_SMOKE=PASS memkernel_backend={} concepts={} sample_mod={} personas={} fonts={} audio_cues={} amk1_roundtrip=OK crc32_roundtrip=OK firewall_one_way=OK wave33_pqc_backup=OK",
         memkernel_backend,
         session.civic_bridge.all_concepts().len(),
         sample_mod.mod_id,
@@ -455,7 +491,20 @@ fn main() {
 
     #[cfg(not(target_arch = "wasm32"))]
     let visual_verify_dir = parse_visual_verify_dir();
-    let initial_bg = ThemeColors::from_mode(ThemeMode::Dark).bg_canvas;
+    #[cfg(not(target_arch = "wasm32"))]
+    let initial_session = if visual_verify_dir.is_some() {
+        GameSession::new()
+    } else {
+        GameSession::load_from_default_preferences()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let initial_session = GameSession::load_from_default_preferences();
+
+    let initial_bg = ThemeColors::from_mode_with_contrast(
+        initial_session.campaign.theme,
+        initial_session.high_contrast,
+    )
+    .bg_canvas;
     let mut app = App::new();
     #[cfg(target_arch = "wasm32")]
     let primary_window = Some(Window {
@@ -479,7 +528,7 @@ fn main() {
     .insert_resource(ClearColor(initial_bg))
     .insert_resource(UiFontStack::default())
     .insert_resource(AudioState::default())
-    .insert_resource(GameSession::new())
+    .insert_resource(initial_session)
     .add_observer(on_action_button_activate)
     .add_systems(Startup, (setup_camera, setup_indic_font_stack))
     .add_systems(
@@ -514,7 +563,10 @@ mod tests {
     use bevy::prelude::{GamepadButton, KeyCode};
     use bevy::text::LineHeight;
     use mos_core::{CareerAct, Locale, ProvenanceRing, ThemeMode};
-    use mos_sim::{BillRoute, DdfPillar, FcWeightAxis, MeritZone};
+    use mos_sim::{
+        AppPreferences, BillRoute, DdfPillar, FcWeightAxis, FirstRunStep, MeritZone,
+        SaveBackupDestination, SettingsModal, StartupGateState,
+    };
 
     #[test]
     fn dark_light_and_high_contrast_palettes_are_distinct_and_valid() {
@@ -585,6 +637,7 @@ mod tests {
             (KeyCode::Digit5, ActiveScreen::AiCabinetHearing),
             (KeyCode::Digit6, ActiveScreen::CivicCodex),
             (KeyCode::Digit7, ActiveScreen::PartyDdfBoard),
+            (KeyCode::Digit8, ActiveScreen::Settings),
         ];
         for (key, screen) in expected {
             let action = shortcut_action_for_key(key).expect("screen shortcut mapped");
@@ -597,7 +650,7 @@ mod tests {
         session.dispatch(gamepad_action_for_button(GamepadButton::RightTrigger).unwrap());
         assert_eq!(session.screen, ActiveScreen::TitleHub);
         session.dispatch(gamepad_action_for_button(GamepadButton::LeftTrigger).unwrap());
-        assert_eq!(session.screen, ActiveScreen::PartyDdfBoard);
+        assert_eq!(session.screen, ActiveScreen::Settings);
 
         session.dispatch(UiAction::Navigate(ActiveScreen::FederalMap));
         let first_state = session.selected_state_id.clone();
@@ -685,8 +738,101 @@ mod tests {
         let receipt = run_headless_smoke().expect("headless smoke");
         assert!(receipt.contains("HEADLESS_SMOKE=PASS"));
         assert!(receipt.contains("firewall_one_way=OK"));
+        assert!(receipt.contains("wave33_pqc_backup=OK"));
 
         let soak = super::run_soak_smoke(30).expect("app soak smoke");
         assert!(soak.contains("APP_SOAK_SMOKE=PASS"));
+    }
+
+    #[test]
+    fn wave33_zero_flash_startup_gate_pqc_backup_and_settings_reentry_flow() {
+        let dir = std::env::temp_dir().join("mos-app-wave33-flow-test");
+        let prefs_path = dir.join("preferences.json");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // 1. Fresh install starts synchronously in persistent FirstRun (zero flash) with collapsed Charter
+        let mut s = GameSession::from_preferences(AppPreferences::default(), Some(prefs_path.clone()));
+        assert_eq!(s.startup_gate, StartupGateState::FirstRun);
+        assert!(s.is_startup_gate_blocking());
+        assert_eq!(s.first_run_step, FirstRunStep::WelcomeCharter);
+        assert!(!s.terms_charter_expanded);
+
+        // Persistent FirstRun NEVER auto-dismisses on CloseSettingsModal
+        s.dispatch(UiAction::CloseSettingsModal);
+        assert_eq!(s.startup_gate, StartupGateState::FirstRun);
+
+        // Expand collapsed Charter, then advance to WhatsApp-style Save Backup Choice
+        s.dispatch(UiAction::ToggleTermsCharterExpanded);
+        assert!(s.terms_charter_expanded);
+        s.dispatch(UiAction::AdvanceFirstRunToBackupChoice);
+        assert_eq!(s.first_run_step, FirstRunStep::SaveBackupChoice);
+
+        // Disabled Innvt One Cloud Saves fails closed and keeps ThisDeviceLocal intact
+        s.dispatch(UiAction::SelectBackupDestination(
+            SaveBackupDestination::InnvtOneCloudSaves,
+        ));
+        assert_eq!(
+            s.preferences.backup_destination,
+            SaveBackupDestination::ThisDeviceLocal
+        );
+        assert!(s.status_banner.contains("Framework <-> SharedServices"));
+
+        // Choose Custom Folder, then switch back to ThisDeviceLocal so atomic local backup persists
+        s.dispatch(UiAction::SetCustomBackupFolder(
+            "~/Documents/MinistersOfState-Backups".into(),
+        ));
+        assert_eq!(
+            s.preferences.backup_destination,
+            SaveBackupDestination::CustomFolder {
+                path: "~/Documents/MinistersOfState-Backups".into()
+            }
+        );
+        s.dispatch(UiAction::SelectBackupDestination(
+            SaveBackupDestination::ThisDeviceLocal,
+        ));
+
+        // Completing FirstRun seals & signs real mos-pqc backup, enters Ready on TitleHub, persists prefs
+        s.dispatch(UiAction::CompleteFirstRunOnboarding);
+        assert_eq!(s.startup_gate, StartupGateState::Ready);
+        assert!(!s.is_startup_gate_blocking());
+        assert_eq!(s.screen, ActiveScreen::TitleHub);
+        let receipt = s
+            .preferences
+            .last_pqc_backup_receipt
+            .as_ref()
+            .expect("verified mos-pqc backup receipt");
+        assert!(receipt.signature_verified && receipt.roundtrip_verified);
+
+        // Reload from disk -> immediately Ready (zero flash)
+        let reloaded_prefs = AppPreferences::load_strict(&prefs_path).expect("reloaded prefs");
+        let s2 = GameSession::from_preferences(reloaded_prefs.clone(), Some(prefs_path.clone()));
+        assert_eq!(s2.startup_gate, StartupGateState::Ready);
+
+        // Simulated upgrade from v0.1.9 -> starts synchronously in UpdateWhatsNew once
+        let mut upgraded_prefs = reloaded_prefs;
+        upgraded_prefs.last_seen_version = Some("0.1.9".into());
+        let mut s3 = GameSession::from_preferences(upgraded_prefs, Some(prefs_path.clone()));
+        assert_eq!(s3.startup_gate, StartupGateState::UpdateWhatsNew);
+        s3.dispatch(UiAction::CloseSettingsModal);
+        assert_eq!(s3.startup_gate, StartupGateState::UpdateWhatsNew);
+        s3.dispatch(UiAction::DismissWhatsNew);
+        assert_eq!(s3.startup_gate, StartupGateState::Ready);
+
+        // Settings re-entry opens What's New, Terms/Charter, and Backup Choice anytime
+        s3.dispatch(UiAction::Navigate(ActiveScreen::Settings));
+        assert_eq!(s3.screen, ActiveScreen::Settings);
+        for (open_action, expected_modal) in [
+            (UiAction::ReopenWhatsNew, SettingsModal::WhatsNew),
+            (UiAction::ReopenTermsCharter, SettingsModal::TermsCharter),
+            (UiAction::ReopenBackupChoice, SettingsModal::SaveBackupChoice),
+            (UiAction::ReopenWelcomeGuide, SettingsModal::WelcomeGuide),
+        ] {
+            s3.dispatch(open_action);
+            assert_eq!(s3.active_modal, Some(expected_modal));
+            s3.dispatch(UiAction::CloseSettingsModal);
+            assert_eq!(s3.active_modal, None);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

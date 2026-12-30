@@ -36,6 +36,7 @@ fn to_bevy(c: RgbaColor) -> Color {
 }
 
 impl ThemeColors {
+    #[cfg(test)]
     pub fn from_mode(mode: ThemeMode) -> Self {
         Self::from_mode_with_contrast(mode, false)
     }

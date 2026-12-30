@@ -57,6 +57,11 @@ pub const ALL_UI_LABEL_KEYS: &[&str] = &[
     "nav_hearing",
     "nav_codex",
     "nav_ddf",
+    "nav_settings",
+    "welcome_title",
+    "backup_step_title",
+    "whats_new_title",
+    "settings_header",
     "gazette_monitor",
     "dual_key_unlocked",
     "dual_key_locked",
@@ -172,6 +177,26 @@ pub fn ui_label(key: &str, locale: Locale) -> &'static str {
         ("nav_ddf", Locale::En) => "G08 Party DDF",
         ("nav_ddf", Locale::Ml) => "G08 പാർട്ടി DDF",
         ("nav_ddf", Locale::Hi) => "G08 पार्टी DDF",
+
+        ("nav_settings", Locale::En) => "G09 Settings",
+        ("nav_settings", Locale::Ml) => "G09 ക്രമീകരണങ്ങൾ",
+        ("nav_settings", Locale::Hi) => "G09 सेटिंग्स",
+
+        ("welcome_title", Locale::En) => "Welcome to Ministers of State",
+        ("welcome_title", Locale::Ml) => "മിനിസ്റ്റേഴ്സ് ഓഫ് സ്റ്റേറ്റിലേക്ക് സ്വാഗതം",
+        ("welcome_title", Locale::Hi) => "मिनिस्टर्स ऑफ स्टेट में स्वागत है",
+
+        ("backup_step_title", Locale::En) => "Choose Encrypted Savegame Backup",
+        ("backup_step_title", Locale::Ml) => "എൻക്രിപ്റ്റ് ചെയ്ത സേവ് ബാക്കപ്പ് തിരഞ്ഞെടുക്കുക",
+        ("backup_step_title", Locale::Hi) => "एन्क्रिप्टेड सेवगेम बैकअप चुनें",
+
+        ("whats_new_title", Locale::En) => "What's New in Ministers of State v0.2.0",
+        ("whats_new_title", Locale::Ml) => "മിനിസ്റ്റേഴ്സ് ഓഫ് സ്റ്റേറ്റ് v0.2.0-ലെ പുതിയ സവിശേഷതകൾ",
+        ("whats_new_title", Locale::Hi) => "मिनिस्टर्स ऑफ स्टेट v0.2.0 में नया क्या है",
+
+        ("settings_header", Locale::En) => "SETTINGS, CNSA 2.0 SAVE BACKUPS & CHARTER",
+        ("settings_header", Locale::Ml) => "ക്രമീകരണങ്ങൾ, CNSA 2.0 സേവ് ബാക്കപ്പുകളും ചാർട്ടറും",
+        ("settings_header", Locale::Hi) => "सेटिंग्स, CNSA 2.0 सेव बैकअप एवं चार्टर",
 
         ("gazette_monitor", Locale::En) => "MORNING GAZETTE MONITOR",
         ("gazette_monitor", Locale::Ml) => "പ്രഭാത ഗസറ്റ് നിരീക്ഷണം",
@@ -325,9 +350,9 @@ pub fn ui_label(key: &str, locale: Locale) -> &'static str {
         ("advance_pillar_btn", Locale::Ml) => "സ്തംഭ പരിഷ്കരണം മുന്നോട്ട് നയിക്കുക · 1 AP",
         ("advance_pillar_btn", Locale::Hi) => "स्तंभ सुधार आगे बढ़ाएँ · 1 AP",
 
-        ("settings_hint", Locale::En) => "Keys: 1-7 Tabs · Left/Right Cycle · T Theme · L EN/ML/HI · M Audio · H High-Contrast · R Rashtreeya · S Save · Gamepad L1/R1/A/X/Y",
-        ("settings_hint", Locale::Ml) => "കീകൾ: 1-7 ടാബ് · T തീം · L ഭാഷ · M ശബ്ദം · H ദൃശ്യതീവ്രത · R രാഷ്ട്രീയ · S സേവ് · ഗെയിംപാഡ് L1/R1/A/X/Y",
-        ("settings_hint", Locale::Hi) => "कुंजियाँ: 1-7 टैब · T थीम · L भाषा · M ध्वनि · H कंट्रास्ट · R राष्ट्रीय · S सेव · गेमपैड L1/R1/A/X/Y",
+        ("settings_hint", Locale::En) => "Keys: 1-8 Tabs · Left/Right Cycle · T Theme · L EN/ML/HI · M Audio · H High-Contrast · R Rashtreeya · S Save · Gamepad L1/R1/A/X/Y",
+        ("settings_hint", Locale::Ml) => "കീകൾ: 1-8 ടാബ് · T തീം · L ഭാഷ · M ശബ്ദം · H ദൃശ്യതീവ്രത · R രാഷ്ട്രീയ · S സേവ് · ഗെയിംപാഡ് L1/R1/A/X/Y",
+        ("settings_hint", Locale::Hi) => "कुंजियाँ: 1-8 टैब · T थीम · L भाषा · M ध्वनि · H कंट्रास्ट · R राष्ट्रीय · S सेव · गेमपैड L1/R1/A/X/Y",
 
         _ => "Ministers of State",
     }

@@ -8,6 +8,7 @@ description = "100% pure-Rust (#![forbid(unsafe_code)]) deterministic constituti
 [dependencies]
 mos-core.workspace = true
 mos-data.workspace = true
+mos-pqc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

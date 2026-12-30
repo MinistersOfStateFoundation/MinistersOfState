@@ -398,6 +398,7 @@ version = "0.2.0"
 dependencies = [
  "mos-core",
  "mos-data",
+ "mos-pqc",
  "serde",
  "serde_json",
 ]

@@ -6,6 +6,7 @@
 pub mod engine;
 pub mod fiscal;
 pub mod media;
+pub mod onboarding;
 pub mod parliament;
 pub mod party;
 
@@ -16,6 +17,14 @@ pub use fiscal::{
     FcWeightAxis, FinanceCommissionWeights, UnionFiscalState, compute_horizontal_devolution,
 };
 pub use media::{GazetteHeadline, IndicatorTriplet, synthesize_morning_gazette};
+pub use onboarding::{
+    AppPreferences, BackupConfigError, CURRENT_APP_VERSION, CUSTOM_BACKUP_FOLDER_PRESETS,
+    CharterSection, DEFAULT_CUSTOM_BACKUP_FOLDER, FirstRunStep, MosBackupPayloadV1,
+    PQC_BACKUP_BUNDLE_VERSION, PQC_BACKUP_CIPHER_LABEL, PREFERENCES_SCHEMA_VERSION,
+    PqcBackupKeyring, PqcBackupReceipt, PqcSaveBackupBundle, SaveBackupDestination, SettingsModal,
+    StartupGateState, TERMS_PRIVACY_CHARTER, WELCOME_HIGHLIGHTS, WHATS_NEW_V0_2_0,
+    WelcomeHighlight, WhatsNewItem, default_preferences_path,
+};
 pub use parliament::{
     BillRoute, FactionRuntime, VoteOutcome, check_dual_key_concurrence, coalition_jan_sabha_seats,
     simulate_bill_vote, simulate_bill_vote_with_thresholds,
@@ -235,6 +244,134 @@ mod tests {
         raw.truncate(raw.len() / 2);
         std::fs::write(&path, &raw).expect("write truncated");
         assert!(SaveArchive::load_from_path(&path).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wave33_startup_gate_transitions_persistently_across_first_run_update_and_ready() {
+        let mut prefs = AppPreferences::default();
+        // Persistent FirstRun until explicitly completed
+        assert_eq!(prefs.resolve_startup_gate("0.2.0"), StartupGateState::FirstRun);
+        assert_eq!(prefs.resolve_startup_gate("0.2.0"), StartupGateState::FirstRun);
+
+        // Selecting Innvt One Cloud Saves fails closed and preserves local destination
+        let blocked = prefs.set_backup_destination(SaveBackupDestination::InnvtOneCloudSaves);
+        assert_eq!(blocked, Err(BackupConfigError::PaidGatewayComingSoon));
+        assert_eq!(prefs.backup_destination, SaveBackupDestination::ThisDeviceLocal);
+        assert!(!SaveBackupDestination::InnvtOneCloudSaves.is_selectable());
+
+        // Path traversal / empty custom folders fail closed
+        assert!(
+            prefs
+                .set_backup_destination(SaveBackupDestination::CustomFolder { path: "".into() })
+                .is_err()
+        );
+        assert!(
+            prefs
+                .set_backup_destination(SaveBackupDestination::CustomFolder {
+                    path: "../outside".into()
+                })
+                .is_err()
+        );
+
+        // All 5 user-owned destinations validate cleanly
+        for dest in [
+            SaveBackupDestination::ThisDeviceLocal,
+            SaveBackupDestination::ICloudDrive,
+            SaveBackupDestination::GoogleDrive,
+            SaveBackupDestination::OneDrive,
+            SaveBackupDestination::CustomFolder {
+                path: "~/Documents/MinistersOfState-Backups".into(),
+            },
+        ] {
+            assert!(dest.is_selectable());
+            prefs.set_backup_destination(dest.clone()).expect("valid dest");
+            assert_eq!(prefs.backup_destination, dest);
+        }
+
+        // Complete FirstRun -> Ready on 0.2.0; atomic disk save & reload stays Ready (zero flash)
+        prefs.complete_first_run("0.2.0").expect("complete first run");
+        assert!(prefs.onboarding_completed);
+        assert!(prefs.terms_charter_acknowledged);
+        assert_eq!(prefs.resolve_startup_gate("0.2.0"), StartupGateState::Ready);
+
+        let dir = std::env::temp_dir().join("mos-sim-wave33-prefs-test");
+        let path = dir.join("preferences.json");
+        prefs.save_atomic(&path).expect("save prefs");
+        let mut reloaded = AppPreferences::load_strict(&path).expect("load prefs");
+        assert_eq!(reloaded, prefs);
+        assert_eq!(reloaded.resolve_startup_gate("0.2.0"), StartupGateState::Ready);
+
+        // Version bump triggers UpdateWhatsNew exactly once until acknowledged
+        assert_eq!(
+            reloaded.resolve_startup_gate("0.3.0"),
+            StartupGateState::UpdateWhatsNew
+        );
+        reloaded.acknowledge_whats_new("0.3.0");
+        assert_eq!(reloaded.resolve_startup_gate("0.3.0"), StartupGateState::Ready);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wave33_mos_pqc_savegame_backup_seals_signs_persists_and_rejects_tamper() {
+        let mut campaign = CampaignState::new(402_819, CareerAct::Act2MinisterOfStateAttached);
+        let _ = campaign.apply_action(PlayerAction::ResolveQuarterlyDossier { choose_sreyas: true });
+
+        let mut prefs = AppPreferences::ready_for_current_version();
+        prefs
+            .set_backup_destination(SaveBackupDestination::ICloudDrive)
+            .expect("icloud choice");
+
+        let keyring = PqcBackupKeyring::generate().expect("pqc keyring");
+        let other_keyring = PqcBackupKeyring::generate().expect("other keyring");
+
+        let dir = std::env::temp_dir().join("mos-sim-wave33-pqc-backup-test");
+        let bundle_path = dir.join("campaign-q6.mosbackup.json");
+
+        // 1. Seal (ML-KEM-1024 + AES-256-GCM INNVTKE1), sign (Composite Ed25519+ML-DSA-87), persist & restore
+        let (bundle, receipt) = keyring
+            .export_bundle_atomic(&campaign, &prefs, &bundle_path)
+            .expect("export pqc backup");
+        assert!(receipt.signature_verified);
+        assert!(receipt.roundtrip_verified);
+        assert_eq!(receipt.destination_label, "iCloud Drive");
+        assert!(receipt.sealed_bytes > 1_604);
+        assert_eq!(receipt.payload_sha512_prefix.len(), 16);
+
+        let restored = keyring
+            .import_bundle_from_path(&bundle_path)
+            .expect("import verified pqc backup");
+        let restored_camp = restored.save_archive.unpack().expect("unpack campaign");
+        assert_eq!(restored_camp.seed, campaign.seed);
+        assert_eq!(restored_camp.compass, campaign.compass);
+        assert_eq!(restored.preferences.backup_destination, SaveBackupDestination::ICloudDrive);
+
+        // 2. Wrong recipient keyring must fail decryption fail-closed
+        assert!(other_keyring.verify_and_restore(&bundle).is_err());
+
+        // 3. Single hex flip in INNVTKE1 ciphertext must fail Composite signature verification
+        let mut bad_ct = bundle.clone();
+        let mut bytes = bad_ct.innvtke1_envelope_hex.into_bytes();
+        bytes[100] = if bytes[100] == b'0' { b'1' } else { b'0' };
+        bad_ct.innvtke1_envelope_hex = String::from_utf8(bytes).expect("utf8");
+        assert!(keyring.verify_and_restore(&bad_ct).is_err());
+
+        // 4. Single hex flip in Composite Ed25519+ML-DSA-87 signature must fail verification
+        let mut bad_sig = bundle;
+        let mut sbytes = bad_sig.signed_manifest.signature_hex.into_bytes();
+        sbytes[12] = if sbytes[12] == b'a' { b'b' } else { b'a' };
+        bad_sig.signed_manifest.signature_hex = String::from_utf8(sbytes).expect("utf8");
+        assert!(keyring.verify_and_restore(&bad_sig).is_err());
+
+        // 5. Blocked InnvtOneCloudSaves destination cannot seal backups
+        let mut blocked_prefs = prefs;
+        blocked_prefs.backup_destination = SaveBackupDestination::InnvtOneCloudSaves;
+        assert_eq!(
+            keyring.seal_and_sign(&campaign, &blocked_prefs),
+            Err(BackupConfigError::PaidGatewayComingSoon)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
