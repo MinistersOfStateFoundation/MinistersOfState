@@ -1,0 +1,26 @@
+[package]
+name = "mos-pqc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust (#![forbid(unsafe_code)]) Apache-2.0 NSA CNSA 2.0 Post-Quantum Cryptography crate (ML-KEM-1024, ML-DSA-87, Composite Ed25519+ML-DSA-87, and byte-exact INNVTKE1 hybrid envelopes) for Ministers of State."
+
+[dependencies]
+# NIST FIPS 203 & FIPS 204 Level-5 CNSA 2.0 pure-Rust zero-unsafe crates
+fips203 = { version = "0.5.0", default-features = false, features = ["default-rng", "ml-kem-1024"] }
+fips204 = { version = "0.5.2", default-features = false, features = ["default-rng", "ml-dsa-87"] }
+
+# RustSec-clean companion primitives (ed25519-dalek 3.0.0 pulls curve25519-dalek 5.1.1 -> fixes RUSTSEC-2026-0620)
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["rand_core", "zeroize"] }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+hkdf = { version = "0.13.0", default-features = false }
+sha2 = { version = "0.11.3", default-features = false }
+
+# Constant-time checks, secret zeroization, OS CSPRNG, and JSON manifest envelopes
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc", "zeroize_derive"] }
+subtle = { version = "2.6.1", default-features = false }
+getrandom = { version = "0.4.4", default-features = false }
+serde.workspace = true
+
+[lints]
+workspace = true

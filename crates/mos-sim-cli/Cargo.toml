@@ -1,0 +1,16 @@
+[package]
+name = "mos-sim-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless deterministic Monte Carlo balance & verification CLI for Ministers of State (mos-sim)."
+
+[dependencies]
+mos-core.workspace = true
+mos-data.workspace = true
+mos-sim.workspace = true
+mos-ai = { path = "../mos-ai" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

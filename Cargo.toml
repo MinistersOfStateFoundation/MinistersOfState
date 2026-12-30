@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mos-core",
+    "crates/mos-pqc",
+    "crates/mos-data",
+    "crates/mos-sim",
+    "crates/mos-sim-cli",
+    "crates/mos-ai",
+]
+exclude = [
+    "crates/mos-app",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+
+# Pure-OSS standalone workspace (zero private path dependencies).
+# Official Innvt Store builds attach private Ava Core / MemKernel runtimes via an
+# external private overlay or dynamic C ABI (`ava.h` / `libava_mobile_ffi`) implementing
+# `mos_ai::AiBackendProvider` — never tracked in this public Apache-2.0 repository.
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+mos-core = { path = "crates/mos-core" }
+mos-data = { path = "crates/mos-data" }
+mos-sim = { path = "crates/mos-sim" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = true

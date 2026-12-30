@@ -1,0 +1,14 @@
+[package]
+name = "mos-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Scenario packs, Republic of Samyukta 8 archetype states + NCT, 5 symmetrical factions, 12 AI personas, 20-quarter campaign deck, 16 Innvt.CivicConcepts.v1 references, and EN/ML/HI localization."
+
+[dependencies]
+mos-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "mos-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared core types, WCAG AA/AAA design tokens, localization keys, CRC-32 checksums, deterministic PRNG, and Innvt.CivicConcepts.v1 contracts for Ministers of State."
+
+[dependencies]
+serde.workspace = true
+
+[lints]
+workspace = true

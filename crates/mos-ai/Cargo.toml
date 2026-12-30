@@ -1,0 +1,25 @@
+[package]
+name = "mos-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust (#![forbid(unsafe_code)]) Apache-2.0 per-NPC U>T>A memory bank with CRC-32 AMK1 snapshots, pluggable AiBackendProvider trait, bounded speech rubric, and one-way Rashtreeya epistemic firewall."
+
+[features]
+default = ["oss-local"]
+# 100% self-contained Apache-2.0 local memory bank + deterministic/BYOK AiBackendProvider trait
+oss-local = []
+# Minimal zero-weight tier for portable/WASM/low-RAM targets
+tier0-wasm = []
+# Marker feature for external private Innvt Official overlay / C-ABI (`ava.h`) bridges
+innvt-official = ["oss-local"]
+
+[dependencies]
+mos-core.workspace = true
+mos-data.workspace = true
+mos-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

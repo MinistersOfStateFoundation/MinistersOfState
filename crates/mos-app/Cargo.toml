@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "mos-app"
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "100% Pure-Rust Bevy 0.20.1 ECS standalone desktop & mobile shell for Ministers of State matching Figma w4jEVERtwwGCdQ8BHdsLks"
+
+[features]
+default = ["oss-local"]
+# Pure-OSS standalone build: zero private paths, self-contained U>T>A AMK1 bank + AiBackendProvider trait
+oss-local = ["mos-ai/oss-local"]
+# Marker feature for external private Innvt Official overlay / C-ABI (`ava.h`) builds
+innvt-official = ["mos-ai/innvt-official"]
+# Minimal zero-weight tier
+web-tier0 = ["mos-ai/tier0-wasm"]
+
+[dependencies]
+mos-core = { path = "../mos-core" }
+mos-data = { path = "../mos-data" }
+mos-sim = { path = "../mos-sim" }
+mos-ai = { path = "../mos-ai", default-features = false }
+bevy = { version = "0.20", default-features = true, features = ["complex_script_segmentation"] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.release]
+opt-level = 2
+strip = "symbols"
