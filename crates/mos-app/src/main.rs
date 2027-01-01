@@ -506,16 +506,6 @@ fn main() {
     )
     .bg_canvas;
     let mut app = App::new();
-    #[cfg(target_arch = "wasm32")]
-    let primary_window = Some(Window {
-        title: "Ministers of State v0.2.0 — Web WASM Tier-0 Demo (Republic of Samyukta)".into(),
-        canvas: Some("#mos-canvas".into()),
-        fit_canvas_to_parent: true,
-        prevent_default_event_handling: true,
-        resolution: WindowResolution::new(1440, 900),
-        ..default()
-    });
-    #[cfg(not(target_arch = "wasm32"))]
     let primary_window = Some(Window {
         title: "Ministers of State v0.2.0 — Republic of Samyukta (Bevy 0.20.1 · Ava Core)".into(),
         resolution: WindowResolution::new(1440, 900),
